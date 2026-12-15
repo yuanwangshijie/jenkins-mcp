@@ -35,6 +35,7 @@ function snippet(body: string): string {
 
 export class JenkinsClient {
   private readonly auth?: string;
+  private readonly cookies = new Map<string, string>();
   private crumb: { field: string; value: string } | null | undefined;
 
   constructor(private readonly options: JenkinsClientOptions) {
@@ -47,18 +48,32 @@ export class JenkinsClient {
     return this.options.baseUrl;
   }
 
-  private fetchRaw(path: string, init: RequestInit = {}): Promise<Response> {
+  // 匿名 crum 绑定 JSESSIONID，需在请求间回传 cookie
+  private async fetchRaw(path: string, init: RequestInit = {}): Promise<Response> {
     const headers: Record<string, string> = {
       accept: "application/json, */*",
       ...(this.auth ? { authorization: this.auth } : {}),
+      ...(this.cookies.size > 0
+        ? { cookie: [...this.cookies].map(([k, v]) => `${k}=${v}`).join("; ") }
+        : {}),
       ...(init.headers as Record<string, string> | undefined),
     };
-    return fetch(`${this.options.baseUrl}${path}`, {
+    const res = await fetch(`${this.options.baseUrl}${path}`, {
       ...init,
       headers,
       redirect: "manual",
       signal: AbortSignal.timeout(this.options.timeoutMs),
     });
+    const setCookies =
+      typeof res.headers.getSetCookie === "function"
+        ? res.headers.getSetCookie()
+        : [res.headers.get("set-cookie") ?? ""];
+    for (const item of setCookies) {
+      const pair = item.split(";")[0];
+      const idx = pair.indexOf("=");
+      if (idx > 0) this.cookies.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
+    }
+    return res;
   }
 
   private async throwIfError(res: Response, path: string): Promise<void> {

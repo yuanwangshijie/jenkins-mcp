@@ -1,6 +1,6 @@
 {
   "name": "@yuanwangshijie/jenkins-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MCP server for Jenkins：一个进程接入多个 Jenkins 实例，查询任务/构建/日志并可选触发与停止构建",
   "type": "module",
   "bin": {
