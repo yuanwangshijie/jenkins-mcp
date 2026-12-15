@@ -1,0 +1,117 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { Config } from "../config.js";
+import { jobPath } from "../jenkins.js";
+import type { Registry } from "../registry.js";
+import { errorMessage, guardWrite, json, text } from "../util.js";
+
+const instanceParam = z
+  .string()
+  .optional()
+  .describe("Jenkins 实例名（JENKINS_<名称>_* 中的小写名称）；仅配置一个实例时可省略");
+
+export function registerWriteTools(server: McpServer, registry: Registry, cfg: Config): void {
+  server.registerTool(
+    "jenkins_trigger_build",
+    {
+      title: "触发构建",
+      description:
+        "触发任务构建；带参数时走 buildWithParameters。写操作，必须显式传 confirm=true；执行前请先向用户确认任务与参数。",
+      inputSchema: {
+        job: z.string().describe("任务路径，如 team-a/app"),
+        params: z.record(z.string(), z.string()).optional().describe("构建参数键值对；无参数任务可省略"),
+        instance: instanceParam,
+        confirm: z.boolean().describe("确认为真实变更，必须为 true"),
+      },
+      annotations: { destructiveHint: true },
+    },
+    async ({ job, params, instance, confirm }) => {
+      try {
+        guardWrite(cfg, "触发构建");
+        if (confirm !== true) {
+          return text("已拒绝执行：confirm 必须为 true。请先向用户确认任务与参数。");
+        }
+        const target = registry.resolve(instance);
+        const form = params && Object.keys(params).length > 0 ? new URLSearchParams(params) : undefined;
+        const path = jobPath(job) + (form ? "/buildWithParameters" : "/build");
+        const result = await target.client.post(path, {
+          body: form?.toString(),
+          contentType: form ? "application/x-www-form-urlencoded" : undefined,
+        });
+        const matched = result.location ? /\/queue\/item\/(\d+)\//.exec(result.location) : null;
+        const queueId = matched ? Number(matched[1]) : null;
+        return json({
+          ok: true,
+          instance: target.instance,
+          job,
+          queueId,
+          status: result.status,
+          note: "构建已入队；可用 jenkins_get_job 查看 lastBuild 或稍后查询构建详情",
+        });
+      } catch (error) {
+        return text(`触发构建失败：${errorMessage(error)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "jenkins_stop_build",
+    {
+      title: "停止构建",
+      description: "终止正在运行的构建。写操作，必须显式传 confirm=true；执行前请先向用户确认。",
+      inputSchema: {
+        job: z.string().describe("任务路径，如 team-a/app"),
+        number: z.number().int().positive().describe("要停止的构建号"),
+        instance: instanceParam,
+        confirm: z.boolean().describe("确认为真实变更，必须为 true"),
+      },
+      annotations: { destructiveHint: true },
+    },
+    async ({ job, number, instance, confirm }) => {
+      try {
+        guardWrite(cfg, "停止构建");
+        if (confirm !== true) {
+          return text("已拒绝执行：confirm 必须为 true。请先向用户确认要停止的构建。");
+        }
+        const target = registry.resolve(instance);
+        await target.client.post(`${jobPath(job)}/${number}/stop`);
+        return json({ ok: true, instance: target.instance, job, number });
+      } catch (error) {
+        return text(`停止构建失败：${errorMessage(error)}`);
+      }
+    },
+  );
+
+  server.registerTool(
+    "jenkins_update_job",
+    {
+      title: "更新任务配置",
+      description:
+        "用完整 config.xml 覆盖任务配置（描述、参数、流水线脚本等）。写操作，必须显式传 confirm=true；" +
+        "建议先调用 jenkins_get_job_config 获取原文并基于它修改。执行前请先向用户确认变更内容。",
+      inputSchema: {
+        job: z.string().describe("任务路径，如 team-a/app"),
+        configXml: z.string().min(1).describe("完整的任务 config.xml 内容"),
+        instance: instanceParam,
+        confirm: z.boolean().describe("确认为真实变更，必须为 true"),
+      },
+      annotations: { destructiveHint: true },
+    },
+    async ({ job, configXml, instance, confirm }) => {
+      try {
+        guardWrite(cfg, "更新任务配置");
+        if (confirm !== true) {
+          return text("已拒绝执行：confirm 必须为 true。请先向用户确认任务与配置变更。");
+        }
+        const target = registry.resolve(instance);
+        await target.client.post(`${jobPath(job)}/config.xml`, {
+          body: configXml,
+          contentType: "application/xml; charset=utf-8",
+        });
+        return json({ ok: true, instance: target.instance, job });
+      } catch (error) {
+        return text(`更新任务配置失败：${errorMessage(error)}`);
+      }
+    },
+  );
+}
