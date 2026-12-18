@@ -1,9 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Config } from "../config.js";
-import { jobPath } from "../jenkins.js";
+import { JenkinsError, jobPath } from "../jenkins.js";
 import type { Registry } from "../registry.js";
-import { errorMessage, guardWrite, json, text } from "../util.js";
+import { diffSummary, errorMessage, guardWrite, json, text, validateXml } from "../util.js";
 
 const instanceParam = z
   .string()
@@ -16,21 +16,17 @@ export function registerWriteTools(server: McpServer, registry: Registry, cfg: C
     {
       title: "触发构建",
       description:
-        "触发任务构建；带参数时走 buildWithParameters。写操作，必须显式传 confirm=true；执行前请先向用户确认任务与参数。",
+        "触发任务构建；带参数时走 buildWithParameters。写操作（可写模式自动允许）。",
       inputSchema: {
         job: z.string().describe("任务路径，如 team-a/app"),
         params: z.record(z.string(), z.string()).optional().describe("构建参数键值对；无参数任务可省略"),
         instance: instanceParam,
-        confirm: z.boolean().describe("确认为真实变更，必须为 true"),
       },
       annotations: { destructiveHint: true },
     },
-    async ({ job, params, instance, confirm }) => {
+    async ({ job, params, instance }) => {
       try {
         guardWrite(cfg, "触发构建");
-        if (confirm !== true) {
-          return text("已拒绝执行：confirm 必须为 true。请先向用户确认任务与参数。");
-        }
         const target = registry.resolve(instance);
         const form = params && Object.keys(params).length > 0 ? new URLSearchParams(params) : undefined;
         const path = jobPath(job) + (form ? "/buildWithParameters" : "/build");
@@ -58,21 +54,17 @@ export function registerWriteTools(server: McpServer, registry: Registry, cfg: C
     "jenkins_stop_build",
     {
       title: "停止构建",
-      description: "终止正在运行的构建。写操作，必须显式传 confirm=true；执行前请先向用户确认。",
+      description: "终止正在运行的构建。写操作（可写模式自动允许）。执行前请先向用户确认。",
       inputSchema: {
         job: z.string().describe("任务路径，如 team-a/app"),
         number: z.number().int().positive().describe("要停止的构建号"),
         instance: instanceParam,
-        confirm: z.boolean().describe("确认为真实变更，必须为 true"),
       },
       annotations: { destructiveHint: true },
     },
-    async ({ job, number, instance, confirm }) => {
+    async ({ job, number, instance }) => {
       try {
         guardWrite(cfg, "停止构建");
-        if (confirm !== true) {
-          return text("已拒绝执行：confirm 必须为 true。请先向用户确认要停止的构建。");
-        }
         const target = registry.resolve(instance);
         await target.client.post(`${jobPath(job)}/${number}/stop`);
         return json({ ok: true, instance: target.instance, job, number });
@@ -87,28 +79,39 @@ export function registerWriteTools(server: McpServer, registry: Registry, cfg: C
     {
       title: "更新任务配置",
       description:
-        "用完整 config.xml 覆盖任务配置（描述、参数、流水线脚本等）。写操作，必须显式传 confirm=true；" +
-        "建议先调用 jenkins_get_job_config 获取原文并基于它修改。执行前请先向用户确认变更内容。",
+        "用完整 config.xml 更新任务配置（描述、参数、流水线脚本等）。写操作（可写模式自动允许）。" +
+        "更新前会读取原配置做 XML 结构校验并生成 diff，内容未变化时不会提交。" +
+        "建议先调用 jenkins_get_job_config 获取原文并基于它修改；覆盖前建议自行保存原配置作为备份，工具不会自动备份。",
       inputSchema: {
         job: z.string().describe("任务路径，如 team-a/app"),
         configXml: z.string().min(1).describe("完整的任务 config.xml 内容"),
         instance: instanceParam,
-        confirm: z.boolean().describe("确认为真实变更，必须为 true"),
       },
       annotations: { destructiveHint: true },
     },
-    async ({ job, configXml, instance, confirm }) => {
+    async ({ job, configXml, instance }) => {
       try {
         guardWrite(cfg, "更新任务配置");
-        if (confirm !== true) {
-          return text("已拒绝执行：confirm 必须为 true。请先向用户确认任务与配置变更。");
-        }
         const target = registry.resolve(instance);
+        validateXml(configXml, "configXml");
+        let oldConfig: string;
+        try {
+          oldConfig = await target.client.text(`${jobPath(job)}/config.xml`);
+        } catch (error) {
+          if (error instanceof JenkinsError && error.status === 404) {
+            throw new Error(`任务 "${job}" 不存在（404），无法读取原配置`);
+          }
+          throw error;
+        }
+        if (oldConfig === configXml) {
+          return json({ ok: true, instance: target.instance, job, changed: false, note: "配置内容未变化，未提交" });
+        }
+        const diff = diffSummary(oldConfig, configXml);
         await target.client.post(`${jobPath(job)}/config.xml`, {
           body: configXml,
           contentType: "application/xml; charset=utf-8",
         });
-        return json({ ok: true, instance: target.instance, job });
+        return json({ ok: true, instance: target.instance, job, changed: true, ...diff });
       } catch (error) {
         return text(`更新任务配置失败：${errorMessage(error)}`);
       }

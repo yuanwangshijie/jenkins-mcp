@@ -10,7 +10,7 @@
 - **支持文件夹任务** —— job 路径支持多级文件夹，如 `team-a/app`
 - **为 AI 设计** —— 返回精简字段；控制台日志默认只取末尾若干行
 - **纯环境变量配置** —— 无需配置文件，不读取本地凭据文件
-- **写操作双重闸门** —— 默认不注册，开启后每个调用仍需 `confirm=true`
+- **两级权限** —— 默认只读（只注册只读工具）；`MCP_ALLOW_WRITE=true` 进入可写（管理员）模式，注册全部写工具并自动允许所有操作
 - **隐私保护** —— 日志与自检不输出密码/Token；构建参数中疑似密钥的值脱敏；无任何遥测
 
 ## 环境要求
@@ -93,20 +93,20 @@ npx -y @yuanwangshijie/jenkins-mcp doctor
 | `jenkins_get_stages` | Pipeline 构建阶段状态（Blue Ocean REST，回退 wfapi） |
 | `jenkins_get_job_config` | 获取任务完整 `config.xml`（仅在需要修改配置时调用） |
 
-### 写操作（需 `MCP_ALLOW_WRITE=true` 且 `confirm=true`）
+### 写操作（需 `MCP_ALLOW_WRITE=true`，可写模式自动允许）
 
 | 工具 | 说明 |
 |---|---|
 | `jenkins_trigger_build` | 触发构建，支持参数 |
 | `jenkins_stop_build` | 停止构建 |
-| `jenkins_update_job` | 用完整 `config.xml` 覆盖更新任务配置 |
+| `jenkins_update_job` | 更新完整 `config.xml`：先读取原配置并校验 XML 结构，生成 diff；内容没变化时不提交。覆盖前建议先保存原配置作为备份 |
 
 ## 安全提示
 
 MCP 拿到的是你 Jenkins 账号的权限，所以：
 
 - 给 MCP 单独建一个**只读账号**并生成 **API Token**，不要共用管理员或密码
-- 写操作默认不注册；确需开启时配 `MCP_ALLOW_WRITE=true`，并明确告知使用者每个调用都会在对话里要求确认
+- 写操作默认不注册；确需开启时配 `MCP_ALLOW_WRITE=true`（管理员级别，所有写操作自动允许），请提醒使用者该模式下 AI 可直接修改任务配置、触发或停止构建
 - 构建参数名包含 `pass` / `secret` / `token` / `key` / `credential` 时，返回值会脱敏为 `<masked>`
 - 控制台日志由任务本身输出决定，Jenkins Credentials 绑定通常会自动打码；**不要在任务脚本里直接 echo 密钥**
 - 本包只发布 `dist`，不含测试凭据与本地配置；运行期不会向配置之外的地址发送数据，也无遥测

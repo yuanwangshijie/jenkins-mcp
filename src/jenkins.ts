@@ -76,8 +76,18 @@ export class JenkinsClient {
     return res;
   }
 
-  private async throwIfError(res: Response, path: string): Promise<void> {
-    if (res.status < 400) return;
+  private async throwIfError(res: Response, path: string, allowRedirect = false): Promise<void> {
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location") ?? "";
+      const isLogin = /login/i.test(location);
+      if (allowRedirect && !isLogin) return;
+      const reason = isLogin ? "认证可能已失效（被重定向到登录页）" : "响应重定向";
+      throw new JenkinsError(
+        `Jenkins ${reason} (HTTP ${res.status}) ${path}${location ? ` -> ${location}` : ""}`,
+        res.status,
+      );
+    }
+    if (res.status < 300) return;
     const body = await res.text().catch(() => "");
     const hint = snippet(body);
     if (res.status === 401) {
@@ -165,7 +175,7 @@ export class JenkinsClient {
         this.crumb = undefined;
         continue;
       }
-      await this.throwIfError(res, path);
+      await this.throwIfError(res, path, true);
       return { status: res.status, location: res.headers.get("location") ?? undefined };
     }
     throw new JenkinsError(`Jenkins POST 请求失败：${path}`, 403);

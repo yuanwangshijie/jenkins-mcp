@@ -1,3 +1,4 @@
+import { createTwoFilesPatch, diffLines } from "diff";
 import type { Config } from "./config.js";
 
 export function text(value: string): { content: { type: "text"; text: string }[] } {
@@ -39,3 +40,37 @@ export function maskParam(name: string, value: unknown): unknown {
 export function toIso(timestamp?: number): string | undefined {
   return typeof timestamp === "number" ? new Date(timestamp).toISOString() : undefined;
 }
+
+export function validateXml(raw: string, label = "XML"): string {
+  const trimmed = raw.trim();
+  if (!trimmed) throw new Error(`${label} 不能为空`);
+  if (!trimmed.startsWith("<")) throw new Error(`${label} 不是合法的 XML：需以 < 开头`);
+  if (!trimmed.endsWith(">")) throw new Error(`${label} 不完整：需以 > 结尾（可能被截断）`);
+  const stripped = trimmed.replace(/^<\?xml[^>]*\?>\s*/i, "").replace(/^(?:<!--[\s\S]*?-->\s*)+/, "");
+  if (/^<(?:!doctype\s+html|html[\s>])/i.test(stripped)) {
+    throw new Error(`${label} 看起来是 HTML 页面而不是目标 XML（可能被重定向到登录页）`);
+  }
+  const rootMatch = /^<([A-Za-z_][A-Za-z0-9_.:-]*)(?=[\s/>])/.exec(stripped);
+  if (!rootMatch) throw new Error(`${label} 缺少根元素`);
+  const root = rootMatch[1];
+  const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (new RegExp(`^<${escaped}[^>]*/>\\s*$`, "s").test(stripped)) return root;
+  if (!new RegExp(`</${escaped}>\\s*$`).test(stripped)) {
+    throw new Error(`${label} 结构不完整：缺少 </${root}> 结束标签（可能被截断）`);
+  }
+  return root;
+}
+
+export function diffSummary(oldText: string, newText: string, maxPreview = 4000) {
+  let addedLines = 0;
+  let removedLines = 0;
+  for (const part of diffLines(oldText, newText)) {
+    const count = part.count ?? part.value.split("\n").length;
+    if (part.added) addedLines += count;
+    else if (part.removed) removedLines += count;
+  }
+  const patch = createTwoFilesPatch("before", "after", oldText, newText, "", "", { context: 3 });
+  const diff = patch.length > maxPreview ? `${patch.slice(0, maxPreview)}\n...（diff 已截断）` : patch;
+  return { addedLines, removedLines, diff };
+}
+
