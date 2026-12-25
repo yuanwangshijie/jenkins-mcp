@@ -224,22 +224,40 @@ export function registerReadTools(server: McpServer, registry: Registry, cfg: Co
     {
       title: "查看构建控制台日志",
       description:
-        "获取构建控制台输出末尾若干行（默认截取日志尾部，最多 MCP_MAX_LOG_LINES 行）。number 省略时取最后一次构建。",
+        "获取构建控制台输出。默认流式保留日志尾部；可指定起始字节或 full=true 读取完整日志，仍受 maxBytes 保护。number 省略时取最后一次构建。",
       inputSchema: {
         job: z.string().describe("任务路径，如 team-a/app"),
         number: buildNumberParam,
         lines: z.number().int().positive().optional().describe("返回末尾行数；默认取 MCP_MAX_LOG_LINES"),
+        startOffset: z.number().int().min(0).optional().describe("从指定字节位置继续读取日志，适合分段读取"),
+        full: z.boolean().optional().describe("为 true 时从头读取完整日志，最多返回 maxBytes"),
+        maxBytes: z.number().int().min(1024).max(100 * 1024 * 1024).optional().describe("日志最多读取字节数，默认 2MB"),
         instance: instanceParam,
       },
       annotations: { readOnlyHint: true },
     },
-    async ({ job, number, lines, instance }) => {
+    async ({ job, number, lines, startOffset, full, maxBytes, instance }) => {
       try {
         const target = registry.resolve(instance);
         const buildNumber = await resolveBuildNumber(target.client, job, number);
         const maxLines = clamp(lines ?? cfg.maxLogLines, 1, cfg.maxLogLines);
-        const content = await target.client.text(`${jobPath(job)}/${buildNumber}/consoleText`);
-        const { text: body, truncated } = truncateLines(content, maxLines);
+        const limitBytes = maxBytes ?? 2 * 1024 * 1024;
+        if (startOffset !== undefined || full === true) {
+          const offset = startOffset ?? 0;
+          const path =
+            startOffset !== undefined
+              ? `${jobPath(job)}/${buildNumber}/logText/progressiveText?start=${offset}`
+              : `${jobPath(job)}/${buildNumber}/consoleText`;
+          const result = await target.client.streamText(path, { mode: "head", maxBytes: limitBytes });
+          const header = `[${target.instance}] ${job} #${buildNumber} ${full ? "完整日志" : `起始字节 ${offset}`}${result.truncated ? `（已截断至 ${limitBytes} 字节）` : ""}`;
+          return text(`${header}\n${result.text || "(控制台无输出)"}`);
+        }
+        const result = await target.client.streamText(`${jobPath(job)}/${buildNumber}/consoleText`, {
+          mode: "tail",
+          maxBytes: limitBytes,
+        });
+        const { text: body, truncated: linesTruncated } = truncateLines(result.text, maxLines);
+        const truncated = result.truncated || linesTruncated;
         const header = `[${target.instance}] ${job} #${buildNumber}${truncated ? `（仅显示最后 ${maxLines} 行）` : ""}`;
         return text(`${header}\n${body || "(控制台无输出)"}`);
       } catch (error) {

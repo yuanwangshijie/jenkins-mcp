@@ -89,7 +89,7 @@ npx -y @yuanwangshijie/jenkins-mcp doctor
 | `jenkins_list_jobs` | 列出根目录、视图（view）或指定文件夹下的任务/文件夹 |
 | `jenkins_get_job` | 任务详情：描述、最近构建、参数定义、最近构建记录 |
 | `jenkins_get_build` | 构建详情：结果、耗时、触发原因、参数、变更、产物 |
-| `jenkins_get_console` | 构建控制台日志（末尾 N 行） |
+| `jenkins_get_console` | 构建控制台日志；默认流式返回末尾 N 行，支持 `startOffset`、`full`、`maxBytes` |
 | `jenkins_get_stages` | Pipeline 构建阶段状态（Blue Ocean REST，回退 wfapi） |
 | `jenkins_get_job_config` | 获取任务完整 `config.xml`（仅在需要修改配置时调用） |
 
@@ -99,7 +99,7 @@ npx -y @yuanwangshijie/jenkins-mcp doctor
 |---|---|
 | `jenkins_trigger_build` | 触发构建，支持参数 |
 | `jenkins_stop_build` | 停止构建 |
-| `jenkins_update_job` | 更新完整 `config.xml`：先读取原配置并校验 XML 结构，生成 diff；内容没变化时不提交。覆盖前建议先保存原配置作为备份 |
+| `jenkins_update_job` | 更新完整 `config.xml`：先读取原配置并校验 XML 结构，生成 diff；可用 `expectedDigest` 检测并发修改，`force=true` 强制覆盖 |
 
 ## 安全提示
 

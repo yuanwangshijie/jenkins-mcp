@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Config } from "../config.js";
 import { JenkinsError, jobPath } from "../jenkins.js";
@@ -9,6 +10,10 @@ const instanceParam = z
   .string()
   .optional()
   .describe("Jenkins 实例名（JENKINS_<名称>_* 中的小写名称）；仅配置一个实例时可省略");
+
+function digest(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
 
 export function registerWriteTools(server: McpServer, registry: Registry, cfg: Config): void {
   server.registerTool(
@@ -85,11 +90,16 @@ export function registerWriteTools(server: McpServer, registry: Registry, cfg: C
       inputSchema: {
         job: z.string().describe("任务路径，如 team-a/app"),
         configXml: z.string().min(1).describe("完整的任务 config.xml 内容"),
+        expectedDigest: z
+          .string()
+          .optional()
+          .describe("上次读取配置得到的 SHA256 摘要；配置已变化时拒绝覆盖"),
+        force: z.boolean().optional().describe("为 true 时跳过写前冲突复检并强制覆盖"),
         instance: instanceParam,
       },
       annotations: { destructiveHint: true },
     },
-    async ({ job, configXml, instance }) => {
+    async ({ job, configXml, expectedDigest, force, instance }) => {
       try {
         guardWrite(cfg, "更新任务配置");
         const target = registry.resolve(instance);
@@ -106,12 +116,37 @@ export function registerWriteTools(server: McpServer, registry: Registry, cfg: C
         if (oldConfig === configXml) {
           return json({ ok: true, instance: target.instance, job, changed: false, note: "配置内容未变化，未提交" });
         }
+        const oldDigest = digest(oldConfig);
+        if (expectedDigest && expectedDigest.toLowerCase() !== oldDigest) {
+          return json({
+            ok: false,
+            conflict: true,
+            instance: target.instance,
+            job,
+            expectedDigest,
+            actualDigest: oldDigest,
+            note: "配置已变化，未提交；请重新读取后生成 configXml",
+          });
+        }
         const diff = diffSummary(oldConfig, configXml);
+        if (force !== true) {
+          const current = await target.client.text(`${jobPath(job)}/config.xml`);
+          if (current !== oldConfig) {
+            return json({
+              ok: false,
+              conflict: true,
+              instance: target.instance,
+              job,
+              actualDigest: digest(current),
+              note: "复核时发现配置已被其他调用修改，未提交；请重新读取，或传 force=true 强制覆盖",
+            });
+          }
+        }
         await target.client.post(`${jobPath(job)}/config.xml`, {
           body: configXml,
           contentType: "application/xml; charset=utf-8",
         });
-        return json({ ok: true, instance: target.instance, job, changed: true, ...diff });
+        return json({ ok: true, instance: target.instance, job, changed: true, digest: digest(configXml), ...diff });
       } catch (error) {
         return text(`更新任务配置失败：${errorMessage(error)}`);
       }

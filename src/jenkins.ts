@@ -135,6 +135,56 @@ export class JenkinsClient {
     return res.text();
   }
 
+  async streamText(
+    path: string,
+    options: { mode?: "head" | "tail"; maxBytes?: number } = {},
+  ): Promise<{ text: string; truncated: boolean }> {
+    const res = await this.fetchRaw(path, { headers: { accept: "text/plain, */*" } });
+    await this.throwIfError(res, path);
+    if (!res.body) return { text: await res.text(), truncated: false };
+    const maxBytes = Math.max(1, Math.floor(options.maxBytes ?? 2 * 1024 * 1024));
+    const reader = res.body.getReader();
+    let kept: Buffer[] = [];
+    let keptBytes = 0;
+    let truncated = false;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = Buffer.from(value);
+        if (options.mode === "head") {
+          const remaining = maxBytes - keptBytes;
+          if (remaining <= 0) {
+            truncated = true;
+            await reader.cancel();
+            break;
+          }
+          const take = Math.min(remaining, chunk.length);
+          kept.push(chunk.subarray(0, take));
+          keptBytes += take;
+          if (take < chunk.length) {
+            truncated = true;
+            await reader.cancel();
+            break;
+          }
+        } else {
+          kept.push(chunk);
+          keptBytes += chunk.length;
+          if (keptBytes > maxBytes) {
+            let combined = Buffer.concat(kept);
+            combined = combined.subarray(combined.length - maxBytes);
+            kept = [combined];
+            keptBytes = combined.length;
+            truncated = true;
+          }
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return { text: Buffer.concat(kept).toString("utf8"), truncated };
+  }
+
   // POST 需要 CSRF crumb；未开启 CSRF 保护时 crumbIssuer 返回 404
   private async ensureCrumb(): Promise<{ field: string; value: string } | null> {
     if (this.crumb !== undefined) return this.crumb;
